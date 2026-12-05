@@ -452,7 +452,12 @@
     async reload(options = {}) { return new Response(await tool("navigate", this._args({ action: "reload", waitUntil: waitUntil(options.waitUntil), timeout: options.timeout }))) }
     async goBack(options = {}) { return new Response(await tool("navigate", this._args({ action: "back", waitUntil: waitUntil(options.waitUntil), timeout: options.timeout }))) }
     async goForward(options = {}) { return new Response(await tool("navigate", this._args({ action: "forward", waitUntil: waitUntil(options.waitUntil), timeout: options.timeout }))) }
-    url() { return this._hasTab() ? hostSync("url", { tab: this._tab }) : "about:blank" }
+    url() {
+      // No tab is not a blank page. Answering "about:blank" made a ping written as `page.url()` look like it worked,
+      // and the real failure then showed up in some later call, far from the cause.
+      if (!this._hasTab()) throw new Error(noTab)
+      return hostSync("url", { tab: this._tab })
+    }
     title() { return this.evaluate("document.title") }
     content() { return this.evaluate("(document.doctype ? new XMLSerializer().serializeToString(document.doctype) : '') + document.documentElement.outerHTML") }
     async evaluate(fn, arg, isolated) {

@@ -473,6 +473,10 @@ pub struct State {
     pub update_notice: Option<(String, String)>,
     /// `install` is polling for a browser to pair; the extension's probe hears `installWaiting` until then.
     pub install_waiting_until: Option<Instant>,
+    /// The tab each connected client last worked in, by its pid. `execute` without a `tab` continues there instead of
+    /// starting tabless: an agent that opened a page with `navigate` and then calls `execute` to read it is the common
+    /// case, and it used to fail with "page has no tab yet" (90 of those in one relay log).
+    pub client_tabs: HashMap<u32, i64>,
 }
 
 impl State {
@@ -885,6 +889,7 @@ impl Relay {
                 last_connected: None,
                 update_notice: None,
                 install_waiting_until: None,
+                client_tabs: HashMap::new(),
             }),
             changed: Notify::new(),
             persist: Notify::new(),

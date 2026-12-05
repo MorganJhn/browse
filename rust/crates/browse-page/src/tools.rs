@@ -280,7 +280,11 @@ async fn navigate(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
 async fn navigate_in(c: &Ctx, args: &Value) -> Result<ToolOutput> {
     let action = str_arg(args, "action").unwrap_or(if args.get("url").is_some() { "goto" } else { "" });
     let wait = WaitUntil::parse(str_arg(args, "waitUntil"))?;
-    let timeout = timeout_arg(args, 30_000);
+    // How long to wait for the navigation to commit. 30 s used to be the default and bought nothing: a navigation
+    // that cannot commit (a dead host, a network that blackholes, a relay restarting mid-call) is already decided,
+    // and the wait is time the agent spends holding the tab. 10 s still covers a slow site, and a page that needs
+    // longer says so and keeps loading.
+    let timeout = timeout_arg(args, 10_000);
     // A beforeunload dialog (or one under an auto policy) is being answered in the background: let it finish.
     if c.page.dialog().is_some() && c.page.blocking_dialog().is_none() {
         c.page.wait_until(Duration::from_secs(3), Duration::from_millis(50), |page| page.dialog().is_none()).await;
@@ -310,7 +314,11 @@ async fn navigate_in(c: &Ctx, args: &Value) -> Result<ToolOutput> {
             out.insert("pending".into(), json!(pending));
             out.insert(
                 "warning".into(),
-                json!(format!("The navigation to {pending} did not finish within {} ms; it is still loading, and the tab still shows {}.", timeout.as_millis(), c.page.main_url())),
+                json!(format!(
+                    "The navigation to {pending} did not commit within {} ms. It may still be loading (the tab shows {}); it may also never finish, so retry rather than wait: navigate again, or wait_for load with its own timeout. Nothing is broken by it - the tab is still yours.",
+                    timeout.as_millis(),
+                    c.page.main_url()
+                )),
             );
         }
         Some(NavResult { timed_out: true, .. }) => {

@@ -130,7 +130,23 @@ impl Relay {
         if st.reconnect_owners.values().any(|k| k.tab == tab) || st.restorable.values().any(|r| r.tab == tab) {
             bail!("Tab {tab} belongs to a browser that isn't connected right now. {}", self.not_connected_advice_for(&st));
         }
-        bail!("Tab {tab} isn't a browse tab: browse didn't open it and the user didn't lend it. Open one with navigate (without tab), or list the tabs you can use with tabs.")
+        bail!("Tab {tab} isn't a browse tab: browse didn't open it and the user didn't lend it. {}", Self::tab_ids_hint(&st))
+    }
+
+    /// What an error about a tab offers instead of `tabs`: the ids that exist right now, so the next call does not
+    /// have to be a second round trip just to read them.
+    pub(crate) fn tab_ids_hint(st: &State) -> String {
+        let mut ids: Vec<i64> = st.tabs.keys().copied().collect();
+        ids.sort_unstable();
+        if ids.is_empty() {
+            return "No agent tabs are open: open one with navigate (without tab).".into();
+        }
+        let list: Vec<String> = ids.iter().take(20).map(|id| match st.tabs.get(id) {
+            Some(tab) if !tab.url.is_empty() => format!("{id} ({})", tab.url),
+            _ => format!("{id}"),
+        }).collect();
+        let more = if ids.len() > list.len() { format!(" and {} more", ids.len() - list.len()) } else { String::new() };
+        format!("The tabs that exist now: {}{more} (tabs lists them with their titles).", list.join(", "))
     }
 
     /// The running call uses the tab: the tab counts as busy until the call ends, and the call's warnings include the
@@ -705,6 +721,6 @@ impl Relay {
         if let Some(gone) = st.gone_tab_by_chosen(chosen) {
             bail!("`{chosen}` is gone ({}). Open it again with tabs {{ action: \"new\", id: \"{chosen}\", url }}, or list the tabs you can use with tabs.", gone.why);
         }
-        bail!("No tab has the id `{chosen}`. Open it with tabs {{ action: \"new\", id: \"{chosen}\", url }}; tabs lists the tabs you can use.")
+        bail!("No tab has the id `{chosen}`. Open it with tabs {{ action: \"new\", id: \"{chosen}\", url }}. {}", Self::tab_ids_hint(&st))
     }
 }

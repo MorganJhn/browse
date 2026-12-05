@@ -643,6 +643,30 @@ pub async fn call_tool(relay: &Arc<Relay>, request: ToolCallRequest, client_pid:
     call_tool_keyed(relay, request, client_pid, None).await
 }
 
+/// The tab a call worked in, read from its result: `navigate` and `tabs new` answer `{"tab": N}` (also as
+/// `structuredContent`), and an `execute` ends with a line `tab: N` (browse-script's render).
+fn tab_in_output(output: &ToolOutput) -> Option<i64> {
+    if let Some(tab) = output.structured_content.as_ref().and_then(|value| value.get("tab")).and_then(Value::as_i64) {
+        return Some(tab);
+    }
+    let leading = |rest: &str| -> Option<i64> {
+        let digits: String = rest.trim_start().chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    };
+    for content in &output.content {
+        let Content::Text { text } = content else { continue };
+        // `{"tab": 12, ...}` - navigate, tabs new
+        if let Some(tab) = text.split_once("\"tab\":").and_then(|(_, rest)| leading(rest)) {
+            return Some(tab);
+        }
+        // `tab: 12` on a line of its own - the end of an execute
+        if let Some(tab) = text.lines().find_map(|line| line.strip_prefix("tab: ").and_then(leading)) {
+            return Some(tab);
+        }
+    }
+    None
+}
+
 /// Rewrites `tab` (and every entry of `tabs`) from a caller-chosen id like `work-mail` to the relay's numeric id, and
 /// says which chosen id `tab` named. A numeric id sent as a string (some MCP clients do that) becomes the number.
 /// Arguments every tool shares pass through here once.
@@ -681,6 +705,23 @@ pub async fn call_tool_keyed(relay: &Arc<Relay>, request: ToolCallRequest, clien
     let context = ToolContext { browser: Arc::new(RelayBrowser(relay.clone())), file_roots: relay.file_roots.clone() };
     let id = relay.next_call.fetch_add(1, Ordering::SeqCst);
     let mut arguments = if request.arguments.is_null() { json!({}) } else { request.arguments };
+    // `execute` without a tab continues in the tab this client worked in last. The common session is `navigate`
+    // (which returns a tab), then `execute` to read it; starting tabless is what produced "page has no tab yet" - 90
+    // of those in one relay log, against 24 genuinely dead tabs. A client that never used a tab still starts tabless.
+    if request.name == "execute" {
+        if let Some(pid) = client_pid {
+            let tabless = arguments.as_object().map(|map| map.get("tab").is_none_or(Value::is_null) && map.get("tabs").is_none_or(Value::is_null)).unwrap_or(false);
+            if tabless {
+                let last = {
+                    let st = relay.st();
+                    st.client_tabs.get(&pid).copied().filter(|tab| st.tabs.contains_key(tab))
+                };
+                if let (Some(tab), Some(map)) = (last, arguments.as_object_mut()) {
+                    map.insert("tab".into(), json!(tab));
+                }
+            }
+        }
+    }
     // `tab` takes a numeric id or a chosen id (`work-mail`); tools below this line see the numeric one.
     let chosen = match resolve_tab_arguments(relay, &mut arguments) {
         Ok(chosen) => chosen,
@@ -715,6 +756,15 @@ pub async fn call_tool_keyed(relay: &Arc<Relay>, request: ToolCallRequest, clien
     relay.call_started(id, task.abort_handle(), client_pid, key);
     let _ = start_tx.send(());
     let outcome = task.await;
+    // The tab this client worked in, for its next `execute` without one: the tab it named, or the one an `execute`
+    // without a tab opened (its result starts with `tab: N`).
+    if let Some(pid) = client_pid {
+        let used = tab.or_else(|| outcome.as_ref().ok().and_then(|result| result.as_ref().ok()).and_then(tab_in_output));
+        if let Some(used) = used {
+            let mut st = relay.st();
+            st.client_tabs.insert(pid, used);
+        }
+    }
     let stopped = relay.st().calls.stopped.remove(&id);
     let used = relay.call_finished(id);
     relay.inflight.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);

@@ -150,7 +150,8 @@ async fn tools_and_errors() {
     assert!(missing.contains("not supported") && missing.contains("network.start"), "{missing}");
     let tabless = err("await page.click('a')").await;
     assert!(tabless.contains("page has no tab yet") && tabless.contains("page.goto"), "{tabless}");
-    assert_eq!(ok("page.url()").await, "about:blank", "a page without a tab is blank");
+    let url = err("page.url()").await;
+    assert!(url.contains("page has no tab yet"), "a page without a tab says so, not about:blank: {url}");
     let fetched = err("await fetch('https://example.com')").await;
     assert!(fetched.contains("page.evaluate"), "{fetched}");
     // A result cut to fit (eval over its cap) fails the call instead of handing the script the cut JSON text.
