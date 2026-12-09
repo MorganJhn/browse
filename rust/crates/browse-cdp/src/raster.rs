@@ -162,10 +162,11 @@ impl CdpTabDriver {
         // The nudge sends live in a JoinSet: dropping this future (as the select below does when the capture
         // finishes first) aborts every nudge still pending, so no stray screenshots outlive the capture.
         let mut tasks = tokio::task::JoinSet::new();
+        let nudge_cdp = cdp.clone();
         let nudges = async move {
-            for delay in [600u64, 1_000, 1_500, 2_000, 3_000, 5_000, 8_000] {
+            for delay in [0u64, 600, 1_000, 1_500, 2_000, 3_000, 5_000, 8_000] {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
-                let cdp = cdp.clone();
+                let cdp = nudge_cdp.clone();
                 let nudge = nudge.clone();
                 tasks.spawn(async move {
                     let _ = cdp.send("Page.captureScreenshot", nudge, None).await;
@@ -174,9 +175,35 @@ impl CdpTabDriver {
             }
             std::future::pending::<()>().await;
         };
-        let result = tokio::select! {
-            res = self.shared.cdp.send("Page.captureScreenshot", params, None) => res.map_err(map_cdp_error)?,
-            _ = nudges => unreachable!(),
+        // The surface capture gets a bounded wait. An occluded or offscreen tab never commits a compositor
+        // frame, so surface capture either stalls until the caller's timeout or — worse — returns the last
+        // frame the surface happened to hold, a stale image presented as current (fb_bae3c2cf, fb_8a5a239c).
+        // On timeout, fall back to capturing from the renderer, which paints on demand: slower, but it answers
+        // and it is the page as it is now.
+        let surface_params = params.clone();
+        let surface_cdp = cdp.clone();
+        let first = tokio::time::timeout(Duration::from_secs(10), async move {
+            tokio::select! {
+                res = surface_cdp.send("Page.captureScreenshot", surface_params, None) => res,
+                _ = nudges => unreachable!(),
+            }
+        })
+        .await;
+        let result = match first {
+            Ok(res) => res.map_err(map_cdp_error)?,
+            Err(_) => {
+                let mut renderer = params;
+                renderer["fromSurface"] = json!(false);
+                tokio::time::timeout(Duration::from_secs(20), cdp.send("Page.captureScreenshot", renderer, None))
+                    .await
+                    .map_err(|_| {
+                        DriverError::Protocol(
+                            "Page.captureScreenshot timed out from both the surface and the renderer; the tab may be wedged"
+                                .into(),
+                        )
+                    })?
+                    .map_err(map_cdp_error)?
+            }
         };
         let data = result
             .get("data")
