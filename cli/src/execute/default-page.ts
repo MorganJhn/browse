@@ -222,6 +222,11 @@ export abstract class DefaultPageHost {
     this.defaultTargetResolveAttempts = 0
     // A rebind (adoption, replacement, the next execute) is not the page the user released, so drop any stale notice.
     this.pageReleasedByDebuggingBar = false
+    // Capture follows the bound page, as unbindDefaultPage unbinds it. Without
+    // this, a capture started before a rebind keeps listening on the old page
+    // object and records nothing from the new one (fb_5376bcc8: a real POST,
+    // zero exchanges).
+    this.bindCaptureToPage(page)
     this.recordNonBlankUrl(safePageUrl(page))
     const close = () => {
       if (this.page !== page) return

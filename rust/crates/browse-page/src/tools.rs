@@ -1094,7 +1094,7 @@ async fn eval(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
                 c.page.release().await;
                 match stopped {
                     eval::Stop::Stopped => bail!("eval timed out after {} ms; the script was still running, so browse stopped it", timeout.as_millis()),
-                    eval::Stop::Idle => bail!("eval timed out after {} ms waiting for its result (the code may still finish in the page)", timeout.as_millis()),
+                    eval::Stop::Idle => bail!("eval timed out after {} ms waiting for its result (the code may still finish in the page; the tab answers fine, so it is most likely awaiting something that never answered — a network call, an event, a promise nobody resolves. Pass a longer timeout for a legitimately slow await)", timeout.as_millis()),
                     eval::Stop::Stuck => bail!("eval timed out after {} ms and browse could not stop the script: the tab is not responding. Close or reload the tab", timeout.as_millis()),
                 }
             }

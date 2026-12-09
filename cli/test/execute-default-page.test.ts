@@ -242,8 +242,13 @@ describe("DefaultPageHost binding", () => {
     expect(host.changes).toEqual([{ id: "target-1", owner: "relay" }])
     expect(page.listenCount("close")).toBe(1)
     expect(page.listenCount("framenavigated")).toBe(1)
-    // Binding alone does not move the host's capture recorder.
-    expect(host.capturedPages).toEqual([])
+    // Binding alone moves the host's capture recorder to this page, as
+    // unbinding moves it to undefined: a capture started before the rebind
+    // must listen here, not on the page it replaced.
+    expect(host.capturedPages).toEqual([page.asPage()])
+    const replacement = new FakePage()
+    host.bind(replacement.asPage(), "target-1", true)
+    expect(host.capturedPages).toEqual([page.asPage(), replacement.asPage()])
   })
 
   test("an adopted tab reports a user owner", () => {
@@ -272,7 +277,7 @@ describe("DefaultPageHost binding", () => {
     expect(host.snapshotClears).toBe(2)
     expect(page.listenCount("close")).toBe(0)
     expect(page.listenCount("framenavigated")).toBe(0)
-    expect(host.capturedPages).toEqual([undefined])
+    expect(host.capturedPages).toEqual([page.asPage(), undefined])
   })
 
   test("unbinding without a target drops any pending rebind", () => {

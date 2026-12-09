@@ -598,7 +598,11 @@ export class ExecuteSandbox extends DefaultPageHost {
     context.setDefaultTimeout?.(this.actionTimeoutMs)
     this.applyActionTimeout(page)
     this.installViewportGuards(context)
-    this.networkCapture.bindPage(this.page)
+    // Capture follows the page this call drives. With an explicit target
+    // selection that is not the bound default page (this.page), and it is the
+    // selected page whose traffic the script produces; binding this.page
+    // here left the recorder on a page the script never touches.
+    this.bindCaptureToPage(page)
     return { browser, context, page }
   }
 
