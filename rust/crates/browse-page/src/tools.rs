@@ -872,12 +872,25 @@ async fn drag(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
     let (from_spec, from_point) = endpoint(args.get("from"), "from")?;
     let (to_spec, to_point) = endpoint(args.get("to"), "to")?;
     let steps = args.get("steps").and_then(Value::as_u64).unwrap_or(10).clamp(1, 100) as usize;
+    // Grab/drop offsets from each element's top-left corner (Playwright's
+    // sourcePosition/targetPosition), fed through PointerOptions.position
+    // into locate's clickPoint. The prelude used to drop them, so every
+    // dragTo was a centre nudge hop that ended where it started (fb_3612f113).
+    let offset = |key: &str| -> Option<Point> {
+        let v = args.get(key)?;
+        Some(Point {
+            x: v.get("x")?.as_f64()?,
+            y: v.get("y")?.as_f64()?,
+        })
+    };
+    let from_pos = offset("sourcePosition");
+    let to_pos = offset("targetPosition");
     let options = pointer_options(&args, true);
     run_action(&c, AfterOptions::default(), move |c, input, out| {
         Box::pin(async move {
             let from = match &from_spec {
                 Some(spec) => {
-                    let (resolved, at) = actions::locate(&c.page, &c.tab_state, input, spec, options).await?;
+                    let (resolved, at) = actions::locate(&c.page, &c.tab_state, input, spec, PointerOptions { position: from_pos, ..options }).await?;
                     out.insert("from".into(), target_label(spec, &resolved.label));
                     at
                 }
@@ -885,7 +898,7 @@ async fn drag(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
             };
             let to = match &to_spec {
                 Some(spec) => {
-                    let (resolved, at) = actions::locate(&c.page, &c.tab_state, input, spec, PointerOptions { hit_test: false, ..options }).await?;
+                    let (resolved, at) = actions::locate(&c.page, &c.tab_state, input, spec, PointerOptions { position: to_pos, hit_test: false, ..options }).await?;
                     out.insert("to".into(), target_label(spec, &resolved.label));
                     at
                 }

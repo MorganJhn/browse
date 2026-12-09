@@ -274,13 +274,20 @@ impl crate::CdpTabDriver {
             .await;
 
         let data = self.shared.state.lock().unwrap().drag_data.take();
-        for step in steps {
-            if step.delay_ms > 0.0 {
-                tokio::time::sleep(Duration::from_micros((step.delay_ms * 1000.0) as u64)).await;
+        if data.is_none() {
+            // A plain pointer drag walks the path with mouse moves. An
+            // intercepted HTML5 drag must not: once the drag session is live,
+            // Input.dispatchMouseEvent never answers (traced live — the first
+            // step hung until the tool timeout), so those drags go straight
+            // to dispatchDragEvent at the target below.
+            for step in steps {
+                if step.delay_ms > 0.0 {
+                    tokio::time::sleep(Duration::from_micros((step.delay_ms * 1000.0) as u64)).await;
+                }
+                self.pointer(PointerEvent::Move { x: step.x, y: step.y, modifiers }).await?;
             }
-            self.pointer(PointerEvent::Move { x: step.x, y: step.y, modifiers }).await?;
+            self.pointer(PointerEvent::Move { x: to.0, y: to.1, modifiers }).await?;
         }
-        self.pointer(PointerEvent::Move { x: to.0, y: to.1, modifiers }).await?;
 
         let outcome = if let Some(data) = data {
             for kind in ["dragEnter", "dragOver", "drop"] {

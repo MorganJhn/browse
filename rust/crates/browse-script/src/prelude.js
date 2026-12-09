@@ -345,7 +345,12 @@
     dragTo(target, options = {}) {
       const end = target._ref ? { ref: target._ref } : { selector: selectorOf(target) }
       const start = this._ref ? { ref: this._ref } : { selector: this._selector }
-      return tool("drag", this[pageOf]._args({ from: start, to: end, force: options.force, timeout: this._timeout(options) }))
+      const args = { from: start, to: end, force: options.force, timeout: this._timeout(options) }
+      // Offsets from each element's top-left corner; dropping them here made
+      // every dragTo a centre nudge hop regardless of targetPosition (fb_3612f113).
+      if (options.sourcePosition) args.sourcePosition = options.sourcePosition
+      if (options.targetPosition) args.targetPosition = options.targetPosition
+      return tool("drag", this[pageOf]._args(args))
     }
     evaluateHandle() { unsupported("locator.evaluateHandle", "use locator.evaluate and return plain data") }
     elementHandle() { return Promise.resolve(this) }
@@ -505,7 +510,7 @@
     isDisabled(selector, options) { return this._first(selector).isDisabled(options) }
     isEditable(selector, options) { return this._first(selector).isEditable(options) }
     dispatchEvent(selector, type, init, options) { return this._first(selector).dispatchEvent(type, init, options) }
-    dragAndDrop(source, target, options = {}) { return tool("drag", this._args({ from: source, to: target, force: options.force, timeout: options.timeout })) }
+    dragAndDrop(source, target, options = {}) { const a = this._args({ from: source, to: target, force: options.force, timeout: options.timeout }); if (options.sourcePosition) a.sourcePosition = options.sourcePosition; if (options.targetPosition) a.targetPosition = options.targetPosition; return tool("drag", a) }
 
     waitForTimeout(ms) { return sleep(ms) }
     async waitForSelector(selector, options = {}) {

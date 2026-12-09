@@ -573,13 +573,35 @@ impl<'a> Input<'a> {
     pub async fn drag(&mut self, from: Point, to: Point, steps: usize) -> Result<DragOutcome> {
         let path: Vec<PointerStep> = if self.human {
             let bounds = self.viewport().await;
-            human::trajectory(from, to)
+            let pts: Vec<PointerStep> = human::trajectory(from, to)
                 .into_iter()
                 .map(|(p, delay_ms)| {
                     let p = human::clamp_point(p, bounds);
                     PointerStep { x: p.x, y: p.y, delay_ms }
                 })
-                .collect()
+                .collect();
+            // Thin long walks: every point is a CDP round-trip through the
+            // extension, and a 17-58 point trajectory spent most of the
+            // tool's 20 s budget arriving before the drop even started
+            // (fb_3612f113). Ten moves still read as a gesture; skipped
+            // points hand their delay to the next kept point.
+            if pts.len() > 10 {
+                let keep_every = pts.len().div_ceil(10);
+                let total = pts.len();
+                let mut thinned: Vec<PointerStep> = Vec::new();
+                let mut pending = 0.0;
+                for (i, mut p) in pts.into_iter().enumerate() {
+                    pending += p.delay_ms;
+                    if (i + 1) % keep_every == 0 || i + 1 == total {
+                        p.delay_ms = pending;
+                        pending = 0.0;
+                        thinned.push(p);
+                    }
+                }
+                thinned
+            } else {
+                pts
+            }
         } else if steps > 1 {
             (1..steps)
                 .map(|i| {

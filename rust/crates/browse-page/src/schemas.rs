@@ -171,7 +171,7 @@ pub(crate) fn hover_schema() -> Value {
     )
 }
 
-pub(crate) const DRAG: &str = "Drag from one element or point to another with the mouse (HTML5 drag and drop included). from/to are a ref or selector string, or { ref | selector | x, y }.";
+pub(crate) const DRAG: &str = "Drag from one element or point to another with the mouse (HTML5 drag and drop included). from/to are a ref or selector string, or { ref | selector | x, y }. sourcePosition/targetPosition {x, y} offset the grab/drop point from the resolved element's top-left corner (locator.dragTo forwards them there).";
 
 pub(crate) fn drag_schema() -> Value {
     let end = json!({ "anyOf": [{ "type": "string" }, { "type": "object", "properties": { "ref": { "type": "string" }, "selector": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" } }, "additionalProperties": false }] });
@@ -180,6 +180,8 @@ pub(crate) fn drag_schema() -> Value {
             "from": end,
             "to": end,
             "steps": { "type": "integer", "description": "Intermediate mouse moves (default 10)." },
+            "sourcePosition": { "type": "object", "description": "Grab point as an offset from the from-element's top-left corner.", "properties": { "x": { "type": "number" }, "y": { "type": "number" } } },
+            "targetPosition": { "type": "object", "description": "Drop point as an offset from the to-element's top-left corner.", "properties": { "x": { "type": "number" }, "y": { "type": "number" } } },
             "force": { "type": "boolean" },
             "timeout": { "type": "integer" },
             "tab": tab_prop(),
