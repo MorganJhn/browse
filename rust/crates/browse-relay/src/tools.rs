@@ -70,7 +70,7 @@ impl Tool for TabsTool {
             "list" => {
                 refresh_titles(&relay).await;
                 let group = string(&args, "group");
-                let tabs: Vec<_> = relay.tab_infos().into_iter().filter(|t| group.is_none() || t.options.group == group).collect();
+                let tabs: Vec<_> = relay.tab_infos().into_iter().filter(|t| group.is_none() || t.options.group == group || t.lent).collect();
                 let windows = relay.tab_windows(&tabs.iter().map(|t| t.tab).collect::<Vec<_>>()).await;
                 let tabs = tabs
                     .into_iter()

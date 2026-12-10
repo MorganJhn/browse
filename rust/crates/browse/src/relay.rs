@@ -310,6 +310,10 @@ pub fn call(request: &ToolCallRequest, client: Option<&str>) -> anyhow::Result<T
 pub fn call_keyed(request: &ToolCallRequest, client: Option<&str>, key: Option<&str>) -> anyhow::Result<ToolOutput> {
     let body = serde_json::to_vec(request)?;
     let mut headers = client_header(client);
+    // Who is calling, so the relay can keep per-caller state (the tab a client worked in last) and, on
+    // agent-desk machines, the tenant this process's environment names. The TypeScript client sends this too.
+    let pid = std::process::id().to_string();
+    headers.push(("opencode-browser-client-pid", &pid));
     if let Some(key) = key {
         headers.push((browse_core::CALL_HEADER, key));
     }

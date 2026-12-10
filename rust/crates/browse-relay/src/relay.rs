@@ -40,6 +40,16 @@ impl Owner {
     }
 }
 
+/// Whether a caller from agent-desk tenant `tenant` may address a tab: agent tabs only their own
+/// tenant's, lent (user) tabs anyone's. On machines without tenants the caller passes no tenant
+/// and every tab is fair game, as before.
+pub fn tab_accessible(owner: Owner, group: Option<&str>, tenant: Option<&str>) -> bool {
+    match tenant {
+        None => true,
+        Some(tenant) => owner != Owner::Relay || group == Some(tenant),
+    }
+}
+
 /// Collision-remapped relay tab ids start here, above Chrome's `i32` tab ids and below `DIRECT_TAB_BASE`.
 pub const SYNTHETIC_TAB_BASE: i64 = 1_000_000_000;
 /// Tab ids of direct-driver tabs start here, above Chrome's `i32` tab ids and the relay's own collision range.

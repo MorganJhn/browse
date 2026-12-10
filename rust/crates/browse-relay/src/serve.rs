@@ -28,7 +28,7 @@ use crate::browser::RelayBrowser;
 use crate::paths::Paths;
 use crate::port::{self, RelayState};
 use crate::protocol::{EXTENSION_PROTOCOL_VERSION, MIN_EXTENSION_PROTOCOL_VERSION, PAIRING_SCHEME};
-use crate::relay::{AutoUpdateStatus, InFlight, Relay, RelayConfig};
+use crate::relay::{AutoUpdateStatus, InFlight, Owner, Relay, RelayConfig};
 use crate::rlog;
 use crate::secrets::secrets_equal;
 
@@ -670,14 +670,14 @@ fn tab_in_output(output: &ToolOutput) -> Option<i64> {
 /// Rewrites `tab` (and every entry of `tabs`) from a caller-chosen id like `work-mail` to the relay's numeric id, and
 /// says which chosen id `tab` named. A numeric id sent as a string (some MCP clients do that) becomes the number.
 /// Arguments every tool shares pass through here once.
-fn resolve_tab_arguments(relay: &Arc<Relay>, arguments: &mut Value) -> Result<Option<String>, String> {
+fn resolve_tab_arguments(relay: &Arc<Relay>, arguments: &mut Value, tenant: Option<&str>) -> Result<Option<String>, String> {
     let Some(map) = arguments.as_object_mut() else { return Ok(None) };
     let mut chosen = None;
     if let Some(value) = map.get_mut("tab").filter(|value| !value.is_null()) {
         match browse_core::tab_argument(value).map_err(|error| format!("{error:#}"))? {
             browse_core::TabArg::Id(tab) => *value = json!(tab),
             browse_core::TabArg::Chosen(name) => {
-                let tab = relay.resolve_chosen_tab(&name).map_err(|error| format!("{error:#}"))?;
+                let tab = relay.resolve_chosen_tab_for(&name, tenant).map_err(|error| format!("{error:#}"))?;
                 *value = json!(tab);
                 chosen = Some(name);
             }
@@ -688,13 +688,44 @@ fn resolve_tab_arguments(relay: &Arc<Relay>, arguments: &mut Value) -> Result<Op
             match browse_core::tab_argument(value).map_err(|error| format!("{error:#}"))? {
                 browse_core::TabArg::Id(tab) => *value = json!(tab),
                 browse_core::TabArg::Chosen(name) => {
-                    let tab = relay.resolve_chosen_tab(&name).map_err(|error| format!("{error:#}"))?;
+                    let tab = relay.resolve_chosen_tab_for(&name, tenant).map_err(|error| format!("{error:#}"))?;
                     *value = json!(tab);
                 }
             }
         }
     }
     Ok(chosen)
+}
+
+/// Stamps one tenant caller's arguments before the tool sees them: the tenant is the tab group, so
+/// the caller's tabs group together and follow into the caller's window; a tenant with no tabs yet
+/// opens its first tab in a new window (later tabs follow the group there); `windowOf` is stripped,
+/// placement is the group's business. Listing and closing are scoped to the tenant's group too.
+fn stamp_tenant_arguments(relay: &Arc<Relay>, tool: &str, arguments: &mut Value, tenant: &str) {
+    let Some(map) = arguments.as_object_mut() else { return };
+    let nullish = |v: Option<&Value>| v.is_none_or(Value::is_null);
+    match tool {
+        "navigate" if nullish(map.get("tab")) => {}
+        "tabs" => {
+            let action = map.get("action").and_then(Value::as_str).unwrap_or("list");
+            if action != "new" || !nullish(map.get("tab")) {
+                map.insert("group".into(), json!(tenant));
+                return;
+            }
+        }
+        _ => return,
+    }
+    map.insert("group".into(), json!(tenant));
+    map.remove("windowOf");
+    let has_tabs = {
+        let st = relay.st();
+        st.tabs.values().any(|t| t.owner == Owner::Relay && t.options.group.as_deref() == Some(tenant))
+    };
+    if has_tabs {
+        map.remove("newWindow");
+    } else {
+        map.insert("newWindow".into(), json!(true));
+    }
 }
 
 /// [call_tool], with the caller's key for the call (CALL_HEADER) so POST /tools/cancel can stop it.
@@ -705,6 +736,12 @@ pub async fn call_tool_keyed(relay: &Arc<Relay>, request: ToolCallRequest, clien
     let context = ToolContext { browser: Arc::new(RelayBrowser(relay.clone())), file_roots: relay.file_roots.clone() };
     let id = relay.next_call.fetch_add(1, Ordering::SeqCst);
     let mut arguments = if request.arguments.is_null() { json!({}) } else { request.arguments };
+    // The caller's agent-desk tenant, from the calling process's own environment: one shared Chrome
+    // serves every tenant, each in its own tab group and window (see stamp_tenant_arguments).
+    let tenant = client_pid.and_then(browse_core::sys::process_tenant);
+    if let Some(tenant) = &tenant {
+        stamp_tenant_arguments(relay, &request.name, &mut arguments, tenant);
+    }
     // `execute` without a tab continues in the tab this client worked in last. The common session is `navigate`
     // (which returns a tab), then `execute` to read it; starting tabless is what produced "page has no tab yet" - 90
     // of those in one relay log, against 24 genuinely dead tabs. A client that never used a tab still starts tabless.
@@ -723,10 +760,33 @@ pub async fn call_tool_keyed(relay: &Arc<Relay>, request: ToolCallRequest, clien
         }
     }
     // `tab` takes a numeric id or a chosen id (`work-mail`); tools below this line see the numeric one.
-    let chosen = match resolve_tab_arguments(relay, &mut arguments) {
+    let chosen = match resolve_tab_arguments(relay, &mut arguments, tenant.as_deref()) {
         Ok(chosen) => chosen,
         Err(message) => return Ok(ToolOutput::error(message)),
     };
+    if let Some(tenant) = &tenant {
+        // A tenant addresses only its own tabs (and lent ones): refuse the rest here, whatever the tool.
+        let mut addressed: Vec<i64> = Vec::new();
+        if let Some(tab) = arguments.get("tab").and_then(Value::as_i64) {
+            addressed.push(tab);
+        }
+        if let Some(Value::Array(list)) = arguments.get("tabs") {
+            addressed.extend(list.iter().filter_map(Value::as_i64));
+        }
+        // `tabs new` with an id another tenant's tab already uses would return that tab; refuse it too.
+        if request.name == "tabs" && arguments.get("action").and_then(Value::as_str) == Some("new") {
+            if let Some(name) = arguments.get("id").and_then(Value::as_str) {
+                if let Some(tab) = relay.st().tab_by_chosen(name) {
+                    addressed.push(tab);
+                }
+            }
+        }
+        for tab in addressed {
+            if let Some(error) = relay.tab_tenant_error(tab, tenant) {
+                return Ok(ToolOutput::error(error));
+            }
+        }
+    }
     if let Some(chosen) = &chosen {
         let tab = arguments["tab"].as_i64().unwrap_or_default();
         // A second call on a chosen-id tab gets a clear error instead of interleaving with the one running there.

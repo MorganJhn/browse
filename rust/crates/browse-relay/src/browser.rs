@@ -708,11 +708,28 @@ impl Browser for RelayBrowser {
 impl Relay {
     /// The tab a caller-chosen id like `work-mail` stands for, or why it can't be used.
     pub fn resolve_chosen_tab(&self, chosen: &str) -> anyhow::Result<TabId> {
+        self.resolve_chosen_tab_for(chosen, None)
+    }
+
+    /// [resolve_chosen_tab] from one agent-desk tenant: a chosen id names that tenant's own tab (or a
+    /// lent one); another tenant's tab with the same id is refused instead of handed over.
+    pub fn resolve_chosen_tab_for(&self, chosen: &str, tenant: Option<&str>) -> anyhow::Result<TabId> {
         if !browse_core::valid_chosen_id(chosen) {
             bail!("tab must be a numeric tab id (from navigate or tabs) or a chosen id like `work-mail` (lowercase letters, digits and dashes, starting with a letter), not {chosen:?}");
         }
         let st = self.st();
-        if let Some(tab) = st.tab_by_chosen(chosen) {
+        if let Some(tenant) = tenant {
+            let mut others = false;
+            for tab in st.tabs.values().filter(|t| !t.closing && t.chosen.as_deref() == Some(chosen)) {
+                if crate::relay::tab_accessible(tab.owner, tab.options.group.as_deref(), Some(tenant)) {
+                    return Ok(tab.id);
+                }
+                others = true;
+            }
+            if others {
+                bail!("`{chosen}` is another agent's tab. Open your own with a different id: tabs {{ action: \"new\", id: \"...\", url }}, or list yours with tabs {{ action: \"list\" }}.");
+            }
+        } else if let Some(tab) = st.tab_by_chosen(chosen) {
             return Ok(tab);
         }
         if st.away_tab_by_chosen(chosen).is_some() {
@@ -722,5 +739,17 @@ impl Relay {
             bail!("`{chosen}` is gone ({}). Open it again with tabs {{ action: \"new\", id: \"{chosen}\", url }}, or list the tabs you can use with tabs.", gone.why);
         }
         bail!("No tab has the id `{chosen}`. Open it with tabs {{ action: \"new\", id: \"{chosen}\", url }}. {}", Self::tab_ids_hint(&st))
+    }
+
+    /// Why tenant `tenant` may not address `tab`, or `None` when it may (its own tab, a lent tab, or a
+    /// tab this relay doesn't know, which the tool itself will refuse).
+    pub fn tab_tenant_error(&self, tab: i64, tenant: &str) -> Option<String> {
+        let st = self.st();
+        let entry = st.tabs.get(&tab)?;
+        if crate::relay::tab_accessible(entry.owner, entry.options.group.as_deref(), Some(tenant)) {
+            None
+        } else {
+            Some(format!("tab {tab} belongs to another agent. List your own tabs with tabs {{ action: \"list\" }} and use one of those."))
+        }
     }
 }
