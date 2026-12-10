@@ -24,12 +24,46 @@ pub fn env_port() -> Option<u16> {
     std::env::var("OPENCODE_BROWSER_PORT").ok().and_then(|raw| raw.trim().parse::<u16>().ok()).filter(|p| *p > 0)
 }
 
+/// This session's agent-desk tenant, mirroring agent_desk.tenants.resolve_tenant_name:
+/// an explicit AGENT_DESK_TENANT (shared/-/empty-session means the shared workspace),
+/// else `s-<first 13 chars of PI_SESSION_ID, sanitized>`.
+fn tenant_name() -> Option<String> {
+    if let Ok(t) = std::env::var("AGENT_DESK_TENANT") {
+        let t = t.trim();
+        if !t.is_empty() && t != "shared" && t != "-" {
+            return Some(t.to_owned());
+        }
+        if !t.is_empty() {
+            return None; // explicit shared
+        }
+    }
+    let sid: String = std::env::var("PI_SESSION_ID").ok()?.chars().filter(|c| *c != '\n').take(13).collect();
+    let sanitized: String = sid.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') { c } else { '-' }).collect();
+    if sanitized.is_empty() { None } else { Some(format!("s-{sanitized}")) }
+}
+
+/// The tenant's allocated relay port, from agent-desk's per-tenant browser record
+/// ($XDG_RUNTIME_DIR/agent-desk/tenants/<tenant>/browser.json). Read fresh on every
+/// call: an MCP server spawned before `agent-browse up` allocated the port picks the
+/// tenant relay up on its next request instead of staying on the shared one forever.
+fn tenant_port() -> Option<u16> {
+    let tenant = tenant_name()?;
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(format!("/run/user/{}", browse_core::sys::uid())));
+    let path = runtime.join("agent-desk").join("tenants").join(tenant).join("browser.json");
+    let data = std::fs::read_to_string(path).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&data).ok()?;
+    v.get("relay_port")?.as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0)
+}
+
 pub fn configured_port() -> u16 {
-    env_port().unwrap_or(DEFAULT_PORT)
+    env_port().or_else(tenant_port).unwrap_or(DEFAULT_PORT)
 }
 
 pub fn pinned() -> bool {
-    env_port().is_some()
+    env_port().is_some() || tenant_port().is_some()
 }
 
 pub fn read_relay_state(paths: &Paths, configured: u16) -> Option<RelayState> {

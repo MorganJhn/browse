@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 #[cfg(unix)]
-pub(crate) fn uid() -> u32 {
+pub fn uid() -> u32 {
     // SAFETY: getuid has no preconditions and cannot fail.
     unsafe { libc::getuid() }
 }
